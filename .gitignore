@@ -1,0 +1,30 @@
+# Video and media files
+*.mkv
+*.mp4
+*.avi
+*.mov
+
+# Large data outputs
+NeRF Data/
+4DGaussians/content/*/train/
+4DGaussians/content/*/test/
+4DGaussians/output/
+vessel-stress-analysis/data/raw/
+vessel-stress-analysis/data/processed/
+Preprocess/Camera Calibration/calibrations/calibration_images/
+
+# Point clouds / numpy
+*.npy
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Environment
+.env
+*.egg-info/
+
+# OS
+.DS_Store
+Thumbs.db
