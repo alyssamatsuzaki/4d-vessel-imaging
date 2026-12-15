@@ -52,6 +52,7 @@ conda activate sam2
 │       └── FixedDistanceMove.ino
 ├── Preprocess/
 │   ├── config.json
+│   ├── calibrate_cameras.py          # automated calibration (Part 1.3)
 │   ├── create_calibration_images.py
 │   ├── gen_calib_data_images.py
 │   ├── gen_timestamps.py

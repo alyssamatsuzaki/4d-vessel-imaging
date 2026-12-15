@@ -12,6 +12,8 @@ NeRF Data/
 vessel-stress-analysis/data/raw/
 vessel-stress-analysis/data/processed/
 Preprocess/Camera Calibration/calibrations/calibration_images/
+Preprocess/Camera Calibration/calibrations/calibration_qc/
+Preprocess/Camera Calibration/calibrations/camera_parameters.backup_*.json
 
 # Point clouds / numpy
 *.npy
