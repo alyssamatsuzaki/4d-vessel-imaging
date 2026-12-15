@@ -49,7 +49,8 @@ DEFAULTS = {
     "nerf_image_size": 1200,       # side length of those images (pixels)
     "frames_to_average": 5,        # frames averaged from the start of the calibration video
     "max_reprojection_rms_px": 2.0,
-    "min_view_coverage": 0.98,     # fraction of each rectified image that must come from real pixels
+    "min_view_coverage": 0.85,     # below this a camera fails: the 4DGS image falls far outside its real view
+    "warn_view_coverage": 0.98,    # below this only a warning: the uncovered edge is written as transparent
     "flip_overrides": {},          # {"5": [1, 0]} forces flip_lr/flip_up for camera 5 if its marker is unclear
     "expected_cameras_below_board": None,  # e.g. 4: checked against the solved layout when set
 }
@@ -130,12 +131,20 @@ def split_grid(frame, s):
 
 
 def remove_green_overlay(view):
-    b, g, r = (view[:, :, k].astype(np.int16) for k in range(3))
-    mask = ((g > 180) & (r < 120) & (b < 120)).astype(np.uint8) * 255
-    if not mask.any():
+    """Paints over the OBS green centering square if it is in the recording. Saturated, bright green
+    only (OpenCV hue 35-85), so dark board squares, grey paper and blue ink are never touched.
+    Returns (view, None) unchanged when there is no green, so recordings without the square work too."""
+    hsv = cv2.cvtColor(view, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (35, 150, 120), (85, 255, 255))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    keep = np.zeros_like(mask)
+    for k in range(1, n):
+        if stats[k, cv2.CC_STAT_AREA] >= 30:          # ignore isolated compression speckles
+            keep[labels == k] = 255
+    if not keep.any():
         return view, None
-    mask = cv2.dilate(mask, np.ones((GREEN_DILATE, GREEN_DILATE), np.uint8))
-    return cv2.inpaint(view, mask, 5, cv2.INPAINT_TELEA), mask
+    keep = cv2.dilate(keep, np.ones((GREEN_DILATE, GREEN_DILATE), np.uint8))
+    return cv2.inpaint(view, keep, 5, cv2.INPAINT_TELEA), keep
 
 
 def detect_board(gray, pattern):
@@ -339,7 +348,7 @@ def main():
     overrides = {str(k): v for k, v in s["flip_overrides"].items()}
 
     views = split_grid(frame, s)
-    cams, problems = [], []
+    cams, problems, warnings = [], [], []
     labelled, rectified = {}, {}
     for i, view in enumerate(views):
         cam_no = i + 1
@@ -351,6 +360,12 @@ def main():
         gray = cv2.cvtColor(clean, cv2.COLOR_BGR2GRAY)
 
         corners, method = detect_board(gray, pattern)
+        if corners is None and overlay is not None:
+            # last resort: the unedited view, in case the paint-over hurt more than it helped
+            raw_gray = cv2.cvtColor(view, cv2.COLOR_BGR2GRAY)
+            corners, method = detect_board(raw_gray, pattern)
+            if corners is not None:
+                gray, method = raw_gray, method + " (unedited view)"
         if corners is None:
             if np.percentile(clean, 99) < 20:          # black apart from the OBS overlay
                 msg = "view is black (camera not live, or num_cams/grid wrong)"
@@ -386,15 +401,20 @@ def main():
         rec["flip_lr"], rec["flip_up"] = int(lr), int(up)
         corners = flip_grid(corners, n_rows, n_cols, lr, up)
 
-        # Drop corners whose refinement window touched painted-over pixels
+        # Drop corners whose refinement window touched painted-over (or green) pixels
         keep = np.ones(len(corners), bool)
         if overlay is not None:
-            ys, xs = np.nonzero(overlay)
-            pad = SUBPIX_WIN + 2
-            x0, x1, y0, y1 = xs.min() - pad, xs.max() + pad, ys.min() - pad, ys.max() + pad
+            reach = cv2.dilate(overlay, np.ones((2 * SUBPIX_WIN + 5, 2 * SUBPIX_WIN + 5), np.uint8))
             for k, (x, y) in enumerate(corners[:, 0]):
-                if x0 <= x <= x1 and y0 <= y <= y1:
+                xi, yi = int(round(x)), int(round(y))
+                if 0 <= yi < reach.shape[0] and 0 <= xi < reach.shape[1] and reach[yi, xi]:
                     keep[k] = False
+        if keep.sum() < 0.6 * len(keep):
+            msg = f"green overlay covers {int((~keep).sum())} of {len(keep)} corners; move the board off the green square"
+            rec["error"] = msg
+            problems.append(f"Camera {cam_no}: {msg}")
+            labelled[cam_no] = view.copy(); rectified[cam_no] = np.zeros((size, size, 3), np.uint8)
+            continue
         rec["corners_used"] = int(keep.sum())
         rec["corners_dropped_under_overlay"] = [int(k + 1) for k in np.nonzero(~keep)[0]]
         obj_k, img_k = objp[keep], corners[keep]
@@ -463,7 +483,10 @@ def main():
                             f"{s['max_reprojection_rms_px']} px (blur, glare, or a mis-numbered board)")
         if rec["rectified_coverage"] < s["min_view_coverage"]:
             problems.append(f"Camera {cam_no}: only {rec['rectified_coverage']:.0%} of the {size}px NeRF image "
-                            f"is inside this camera's view; centre the board or lower camera_angle_x")
+                            f"is inside this camera's view; centre the board in this view or lower camera_angle_x")
+        elif rec["rectified_coverage"] < s["warn_view_coverage"]:
+            warnings.append(f"Camera {cam_no}: {rec['rectified_coverage']:.0%} of the {size}px NeRF image is inside "
+                            f"the view; the rest is written as transparent background (board not centred in this view)")
         if not (0.3 < rec["pixel_aspect_fx_over_fy"] < 3.0) or rec["pixel_aspect_sd"] > 0.05:
             problems.append(f"Camera {cam_no}: pixel aspect {rec['pixel_aspect_fx_over_fy']} "
                             f"(+/- {rec['pixel_aspect_sd']}) is implausible or poorly determined")
@@ -517,7 +540,7 @@ def main():
         "shared_fy_sd_px": None if fy_sd is None else round(float(fy_sd), 1),
         "joint_rms_px": None if joint_rms is None else round(float(joint_rms), 3),
         "virtual_camera": {"camera_angle_x": s["camera_angle_x"], "size": size, "focal_px": round(float(K_v[0, 0]), 2)},
-        "passed": not problems, "problems": problems,
+        "passed": not problems, "problems": problems, "warnings": warnings,
         "cameras": [{k: v for k, v in c.items() if not k.startswith("_")} for c in cams],
     }
     with open(os.path.join(qc_dir, "calibration_report.json"), "w") as f:
@@ -534,6 +557,11 @@ def main():
               f"{c['rectified_coverage']:>6.0%}  {c['side_of_board']}")
     print(f"\n{below} of {len(ok_cams)} solved cameras are below the board, {len(ok_cams) - below} above.")
     print(f"QC images and report: {qc_dir}")
+
+    if warnings:
+        print("\nWarnings (calibration still usable):")
+        for wmsg in warnings:
+            print("  - " + wmsg)
 
     if problems:
         print("\nCHECKS FAILED:")

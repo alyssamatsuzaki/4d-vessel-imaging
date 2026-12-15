@@ -58,7 +58,7 @@ Once all cameras are live, in focus, and the checkerboard is correctly framed:
 3. Click **Stop Recording**
 4. Note the output file location for use in the next step
 
-> 💡 Record two or three seconds rather than a single frame and keep the board still: the calibration averages the first five frames to reduce noise. The green "squares" source can stay on for the calibration recording; `calibrate_cameras.py` removes it.
+> 💡 Record two or three seconds rather than a single frame and keep the board still: the calibration averages the first five frames to reduce noise. The green "squares" source can be on or off for the calibration recording; `calibrate_cameras.py` handles both. Leaving it on makes centring the board easier.
 
 ## 1.3 Camera Calibration Processing
 
@@ -90,7 +90,8 @@ The other new keys rarely change:
 | `checkerboard` | 8 × 6 squares, `0.667125` | Board layout and world units per square (same scale as before). |
 | `calibration.flip_overrides` | `{}` | Manual corner-#1 orientation for a camera whose blue marker cannot be found, e.g. `{"5": [1, 0]}` = flip left/right for camera 5. |
 | `calibration.max_reprojection_rms_px` | `2.0` | A camera fails if its corners fit worse than this. |
-| `calibration.min_view_coverage` | `0.98` | A camera fails if its 4DGS image would fall partly outside its real view. |
+| `calibration.min_view_coverage` | `0.85` | A camera fails if less than this fraction of its 4DGS image falls inside its real view. |
+| `calibration.warn_view_coverage` | `0.98` | Below this, a warning only: the uncovered edge is written as transparent background. Happens when the board is not centred in a view, which is easier to do without the green square. |
 
 ### Step 3: Run the Calibration
 
@@ -109,7 +110,7 @@ cam detector                 used  flip  fx/fy  rms px  max px  cover  side
 What it does automatically:
 
 1. Averages the first five frames and splits the grid into `num_cams` views.
-2. Paints over the green centering square if it was recorded into the video, and leaves out any corner it covered, so no invented pixels go into the fit.
+2. Works with or without the green centering square in the recording. If the square is there (in any or all views, centred or not), it is painted over and any corner it touched is left out, so no invented pixels go into the fit. If it is not there, all 35 corners are used.
 3. Finds the checkerboard with several OpenCV detectors in turn. Brightness and contrast tweaks (`CAMERAS_TO_ADJUST`) are no longer needed.
 4. Finds the blue dot and numbers the corners so that corner #1 is next to it. This replaces the `flip_lr` / `flip_up` arrays.
 5. Fits all cameras together: one focal length shared by the rig, a horizontal pixel scale per camera, and each camera's pose. OBS squeezes each 16:9 camera feed into a square tile, so pixels are about 9/16 as wide as they are tall. The old script had no way to represent this.
@@ -117,7 +118,7 @@ What it does automatically:
 
 ### Step 4: Check the Results
 
-The script exits with an error and does **not** overwrite `camera_parameters.json` if any camera fails a check (not detected, no single blue marker, poor fit, or the wrong number of cameras below the board). It prints the reason for each camera. Fix the cause and re-run, or use `--force` to write the file anyway.
+The script exits with an error and does **not** overwrite `camera_parameters.json` if any camera fails a check (not detected, no single blue marker, poor fit, the board mostly hidden by the green square, or the wrong number of cameras below the board). Warnings, such as a board that is a little off-centre in a view, are printed but do not stop it. It prints the reason for each camera. Fix the cause and re-run, or use `--force` to write the file anyway.
 
 On success, open `Preprocess/Camera Calibration/calibrations/calibration_qc/`:
 
@@ -126,7 +127,7 @@ On success, open `Preprocess/Camera Calibration/calibrations/calibration_qc/`:
 - `camera_poses.png`: camera positions around the board. Check that the arrangement matches the rig.
 - `calibration_report.json`: all numbers per camera.
 
-Typical good values: `rms px` under about 1.2, `fx/fy` between 0.54 and 0.60 for every camera, `cover` 100%.
+Typical good values: `rms px` under about 1.2, `fx/fy` similar for every camera (about 0.56 with the current OBS scene, which squeezes 16:9 into square tiles; about 1.0 if a scene keeps square pixels), `cover` 100% when the board is centred.
 
 > ⚠️ **Hide the green "squares" source in OBS before recording experiments.** Calibration tolerates it, but in an experiment video the square is burned into every frame and ends up in the SAM2 masks and the 4DGS training images.
 

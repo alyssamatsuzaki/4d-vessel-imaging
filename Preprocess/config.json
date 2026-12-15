@@ -28,6 +28,7 @@
         "flip_overrides": {},
         "frames_to_average": 5,
         "max_reprojection_rms_px": 2.0,
-        "min_view_coverage": 0.98
+        "min_view_coverage": 0.85,
+        "warn_view_coverage": 0.98
     }
 }
