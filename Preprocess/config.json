@@ -15,5 +15,19 @@
     "screen_height": 1080,
     "bounds_file": "bounding_boxes.json",
     "led_flash_freq": 6,
-    "uses_LED_refinement": false
+    "uses_LED_refinement": false,
+    "camera_angle_x": 0.418,
+    "nerf_image_size": 1200,
+    "checkerboard": {
+        "squares_x": 8,
+        "squares_y": 6,
+        "square_size": 0.667125
+    },
+    "calibration": {
+        "expected_cameras_below_board": null,
+        "flip_overrides": {},
+        "frames_to_average": 5,
+        "max_reprojection_rms_px": 2.0,
+        "min_view_coverage": 0.98
+    }
 }

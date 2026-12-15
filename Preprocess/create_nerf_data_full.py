@@ -18,6 +18,8 @@ TEST_CAMERAS = 8
 # CAMERA_ANGLE_X = 0.5152 # 1080p cropped to 800x800
 # CAMERA_ANGLE_X = 0.3707 #2160p cropped to 1200x1200
 CAMERA_ANGLE_X = 0.418 #2160p cropped to 1200x1200
+# camera_parameters.json written by calibrate_cameras.py carries its own value under
+# "virtual_camera"; that value is used instead (see apply_calibration_settings).
 
 
 # Constants
@@ -32,6 +34,7 @@ with open(config_path, 'r') as f:
     except json.JSONDecodeError as e:
         raise Exception(f"Error loading configuration JSON: {e}")
 
+CAMERA_ANGLE_X = config.get('camera_angle_x', CAMERA_ANGLE_X)
 NUM_CAMS = config['num_cams']
 GRID_ROWS = config['grid_rows']
 GRID_COLS = config['grid_cols']
@@ -39,6 +42,21 @@ VIDEO_PATH = config["video_path"]
 CAMERA_PARAMS_PATH = config["calibration_path"]
 TIMESTAMPS_PATH = config['timestamps_path']
 TOTAL_FRAMES = 0
+
+def apply_calibration_settings(camera_params):
+    """Files from calibrate_cameras.py describe a square-pixel virtual camera per view. Each view is
+    resampled into that camera with its rectify_homography, and camera_angle_x must match it."""
+    global CAMERA_ANGLE_X
+    virtual = camera_params.get("virtual_camera")
+    if virtual is None:
+        print("Calibration file has no 'virtual_camera' entry: using the legacy crop boxes.")
+        return
+    if abs(virtual["camera_angle_x"] - CAMERA_ANGLE_X) > 1e-9:
+        print(f"Using camera_angle_x = {virtual['camera_angle_x']} from the calibration file (was {CAMERA_ANGLE_X}).")
+    CAMERA_ANGLE_X = virtual["camera_angle_x"]
+    missing = [f"Camera {i + 1}" for i in range(NUM_CAMS) if f"Camera {i + 1}" not in camera_params]
+    if missing:
+        raise Exception(f"Calibration file has no entry for {', '.join(missing)}; re-run calibrate_cameras.py with num_cams = {NUM_CAMS}")
 
 def create_folder_structure(base_dir):
     os.makedirs(os.path.join(base_dir, 'train'), exist_ok=True)
@@ -82,7 +100,12 @@ def extract_frames(output_dir, camera_order, dataset_name, camera_params):
             view = views[current_camera_index]
             cam_name = f"Camera {current_camera_index + 1}"
 
-            if cam_name in camera_params:
+            if cam_name in camera_params and 'rectify_homography' in camera_params[cam_name]:
+                virtual = camera_params['virtual_camera']
+                H = np.array(camera_params[cam_name]['rectify_homography'], dtype=np.float64)
+                cropped_frame = cv2.warpPerspective(view, H, (virtual['width'], virtual['height']),
+                                                    flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            elif cam_name in camera_params:
                 top_left = camera_params[cam_name]['top_left']
                 bottom_right = camera_params[cam_name]['bottom_right']
 
@@ -95,28 +118,29 @@ def extract_frames(output_dir, camera_order, dataset_name, camera_params):
                 cropped_frame = view[top_left[1]-grid_row*config["view_height"]:bottom_right[1]-grid_row*config["view_height"], 
                                      top_left[0]-grid_col*config["view_width"]:bottom_right[0]-grid_col*config["view_width"]]
 
-                # Convert very nearly black pixels to transparent
-                threshold = 8  # Adjust this value as needed
-
-                # Check for pixels that are nearly black
-                is_nearly_black = (
-                    (cropped_frame[:, :, 0] <= threshold) &
-                    (cropped_frame[:, :, 1] <= threshold) &
-                    (cropped_frame[:, :, 2] <= threshold)
-                )
-
-                # Create the alpha channel
-                alpha = np.where(is_nearly_black, 0, 255).astype(np.uint8)
-
-                # Convert to BGRA
-                cropped_frame_rgba = cv2.cvtColor(cropped_frame, cv2.COLOR_BGR2BGRA)
-                cropped_frame_rgba[:, :, 3] = alpha
-
-                filename = os.path.join(output_dir, f'camera_{current_camera_index:02d}_frame_{current_camera_index + frame_count * NUM_CAMS:04d}.png')
-                cv2.imwrite(filename, cropped_frame_rgba)
             else:
                 print(f"Warning: {cam_name} not found in camera parameters. Skipping.")
                 continue
+
+            # Convert very nearly black pixels to transparent
+            threshold = 8  # Adjust this value as needed
+
+            # Check for pixels that are nearly black
+            is_nearly_black = (
+                (cropped_frame[:, :, 0] <= threshold) &
+                (cropped_frame[:, :, 1] <= threshold) &
+                (cropped_frame[:, :, 2] <= threshold)
+            )
+
+            # Create the alpha channel
+            alpha = np.where(is_nearly_black, 0, 255).astype(np.uint8)
+
+            # Convert to BGRA
+            cropped_frame_rgba = cv2.cvtColor(cropped_frame, cv2.COLOR_BGR2BGRA)
+            cropped_frame_rgba[:, :, 3] = alpha
+
+            filename = os.path.join(output_dir, f'camera_{current_camera_index:02d}_frame_{current_camera_index + frame_count * NUM_CAMS:04d}.png')
+            cv2.imwrite(filename, cropped_frame_rgba)
 
         pbar.update(1)
         frame_count += 1
@@ -198,6 +222,7 @@ def main():
             camera_params = json.load(f)
         except json.JSONDecodeError as e:
             raise Exception(f"Error loading camera parameters JSON: {e}")
+    apply_calibration_settings(camera_params)
 
     print("Starting frame extraction...")
 

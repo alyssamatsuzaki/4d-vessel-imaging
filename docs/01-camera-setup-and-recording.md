@@ -58,74 +58,85 @@ Once all cameras are live, in focus, and the checkerboard is correctly framed:
 3. Click **Stop Recording**
 4. Note the output file location for use in the next step
 
+> 💡 Record two or three seconds rather than a single frame and keep the board still: the calibration averages the first five frames to reduce noise. The green "squares" source can stay on for the calibration recording; `calibrate_cameras.py` removes it.
+
 ## 1.3 Camera Calibration Processing
+
+Calibration is one command. It replaces the old three-script routine (`create_calibration_images.py`, `gen_calib_data_images.py`, and hand-editing the flip arrays), which is kept below as a fallback.
 
 ### Step 1: Set Up the Environment
 
-Open a terminal, navigate to the 4D vessel imaging repository (the actual folder on disk may still be named `3D-vessel-imaging` unless you've renamed it — see path note below), and activate the environment:
+Open a terminal, navigate to the 4D vessel imaging repository (the folder on disk may still be named `3D-vessel-imaging`), and activate the environment:
 
 ```bash
 cd C:\Users\elega\Documents\GitHub\3D-vessel-imaging
+conda activate 3D-vessel-imaging
 ```
 
 ### Step 2: Configure Settings
 
-Open `Preprocess/config.json` and set `calibration_video_path` to the video recorded in [Section 1.2](#12-recording-calibration-video).
+Open `Preprocess/config.json` and check:
 
-The default scene dimensions (8-camera, 4080×4080, each view 1360×1360) are already configured — only adjust these if you recreated the scene from scratch with different dimensions.
+- `calibration_video_path`: the video recorded in [Section 1.2](#12-recording-calibration-video). You can also pass it on the command line with `--video`.
+- `num_cams`: the number of live cameras in the OBS grid (9 for the experimental rig). Cameras are numbered left to right, top to bottom in the 3×3 grid.
+- `calibration.expected_cameras_below_board`: set this to how many cameras sit below the board (for example `4`). The script then fails loudly if a camera is solved on the wrong side, which is the symptom of a mis-numbered board. Leave it `null` to skip the check.
 
-> ⚠️ **Discrepancy:** the `config.json` currently checked into this repo is set to `num_cams: 9` with a 3×3 grid (`grid_rows: 3, grid_cols: 3`, `cam_width: 3180, cam_height: 2160`), not the 8-camera setup described throughout this manual. Before running calibration, confirm which is correct for your physical setup — if you have 8 cameras, update `num_cams` back to 8 and adjust the grid/dimensions accordingly; if a 9th camera was added, the flip arrays in `gen_calib_data_images.py` (see Step 5 below) will also need a 9th entry.
+The other new keys rarely change:
 
-### Step 3: Extract Calibration Images
+| Key | Default | Meaning |
+|---|---|---|
+| `camera_angle_x` | `0.418` | Field of view (radians) of the images handed to 4DGS. Written into `transforms_train.json`. |
+| `nerf_image_size` | `1200` | Side length (px) of those images. |
+| `checkerboard` | 8 × 6 squares, `0.667125` | Board layout and world units per square (same scale as before). |
+| `calibration.flip_overrides` | `{}` | Manual corner-#1 orientation for a camera whose blue marker cannot be found, e.g. `{"5": [1, 0]}` = flip left/right for camera 5. |
+| `calibration.max_reprojection_rms_px` | `2.0` | A camera fails if its corners fit worse than this. |
+| `calibration.min_view_coverage` | `0.98` | A camera fails if its 4DGS image would fall partly outside its real view. |
 
-Run:
-
-```bash
-python Preprocess/create_calibration_images.py
-```
-
-This splits the first frame of the calibration video into individual camera images — one per camera, named `view_1.png`, `view_2.png`, etc. — and applies optional contrast/brightness adjustment and color suppression to specific cameras (configured via `CAMERAS_TO_ADJUST` near the top of the script) to help with checkerboard corner detection. Check that all images have been saved to:
-
-```
-Preprocess/calibrations/
-```
-
-> ⚠️ **Path mismatch:** `gen_calib_data_images.py` (next step) reads images from `Preprocess/Camera Calibration/calibrations/` — a different folder. Move/copy the saved images there, or update `IMAGES_PATH` in `gen_calib_data_images.py` to point at `Preprocess/calibrations/` instead, before continuing.
-
-> 💡 If a camera consistently fails checkerboard detection in the next step due to glare, color noise, or low contrast, add its number to `CAMERAS_TO_ADJUST` in `create_calibration_images.py` and re-run, rather than only adjusting physical lighting.
-
-### Step 4: Run Camera Calibration
-
-Run:
+### Step 3: Run the Calibration
 
 ```bash
-python Preprocess/gen_calib_data_images.py
+python Preprocess/calibrate_cameras.py
 ```
 
-This step detects checkerboard corners in each image (reading from `Preprocess/Camera Calibration/calibrations/` — see the path mismatch warning above) and computes the camera positions and orientations.
+Add `--show` to open the 3D camera-position plot at the end, or `--video "path\to\file.mkv"` to calibrate a different recording. It takes a few seconds and prints one line per camera:
 
-If any cameras fail detection, re-record the calibration video with improved lighting and sharper focus, or manually adjust the lighting or contrast using photo editing software. Re-run the calibration until all 8 cameras are successfully detected.
-
-On success, an XYZ graph will appear showing the virtual positions of all 8 cameras. Verify that all cameras are present and that their arrangement matches the physical setup — currently 4 cameras on top and 4 on the bottom. If the setup is not correct, proceed to Step 5.
-
-### Step 5: Verify and Correct Checkerboard Orientation
-
-The calibration uses corner #1 (marked by the blue dot) as the reference point for the coordinate system. Check that corner #1 appears at the blue dot's position in all 8 labeled images.
-
-If any camera's orientation is wrong, open `gen_calib_data_images.py` and adjust the flip arrays for that camera:
-
-```python
-flip_lr = [0, 0, 1, 1, 1, 1, 1, 0]  # 1 = flip left/right
-flip_up = [1, 1, 0, 1, 1, 0, 1, 0]  # 1 = flip up/down
+```
+cam detector                 used  flip  fx/fy  rms px  max px  cover  side
+  1 classic full-res           34 1,  0  0.566    0.78    1.97   100%  above (z>0)
+  ...
 ```
 
-> These arrays currently have 8 entries (one per camera). If `config.json`'s `num_cams` is set to 9 (see the discrepancy note above), you'll need to add a 9th entry to both arrays before running this script, or it will index out of range.
+What it does automatically:
 
-> 💡 Imagine the checkerboard as a phone screen — apply left/right or up/down flips until corner #1 lines up with the blue dot.
+1. Averages the first five frames and splits the grid into `num_cams` views.
+2. Paints over the green centering square if it was recorded into the video, and leaves out any corner it covered, so no invented pixels go into the fit.
+3. Finds the checkerboard with several OpenCV detectors in turn. Brightness and contrast tweaks (`CAMERAS_TO_ADJUST`) are no longer needed.
+4. Finds the blue dot and numbers the corners so that corner #1 is next to it. This replaces the `flip_lr` / `flip_up` arrays.
+5. Fits all cameras together: one focal length shared by the rig, a horizontal pixel scale per camera, and each camera's pose. OBS squeezes each 16:9 camera feed into a square tile, so pixels are about 9/16 as wide as they are tall. The old script had no way to represent this.
+6. Writes `camera_parameters.json` to the folder of `calibration_path`, after backing up the previous file as `camera_parameters.backup_<date>.json`.
 
-Re-run the script after each adjustment and verify the camera position graph matches your physical setup. Once all 8 cameras show corner #1 at the blue dot and the XYZ graph matches the real-world layout, calibration is complete and the parameters will be saved automatically.
+### Step 4: Check the Results
 
-> **Note:** A future update may incorporate an ArUco / ChArUco chessboard so the code can determine the absolute configuration automatically and eliminate the current flipping step.
+The script exits with an error and does **not** overwrite `camera_parameters.json` if any camera fails a check (not detected, no single blue marker, poor fit, or the wrong number of cameras below the board). It prints the reason for each camera. Fix the cause and re-run, or use `--force` to write the file anyway.
+
+On success, open `Preprocess/Camera Calibration/calibrations/calibration_qc/`:
+
+- `labeled_checkerboards.jpg`: every view with its corners numbered. The filled magenta dot is corner #1 and the magenta ring is the blue marker it was matched to; they should sit next to each other in every view. Red numbers are corners that were hidden by the green square and left out.
+- `rectified_views.jpg`: each view exactly as 4DGS will receive it. The board should look undistorted and sit near the centre of every tile. (A green square recorded into the video appears as a wide rectangle here, because the squeeze is undone.)
+- `camera_poses.png`: camera positions around the board. Check that the arrangement matches the rig.
+- `calibration_report.json`: all numbers per camera.
+
+Typical good values: `rms px` under about 1.2, `fx/fy` between 0.54 and 0.60 for every camera, `cover` 100%.
+
+> ⚠️ **Hide the green "squares" source in OBS before recording experiments.** Calibration tolerates it, but in an experiment video the square is burned into every frame and ends up in the SAM2 masks and the 4DGS training images.
+
+### What changed for the rest of the pipeline
+
+`camera_parameters.json` now also contains, for every camera, a `rectify_homography` and its fitted `intrinsics`, plus a top-level `virtual_camera` entry. `create_nerf_data_full.py` (Section 2.5) uses them automatically: instead of cutting a 1200 px box out of each view, it resamples the view into a square-pixel camera that matches `transform_matrix` and `camera_angle_x` exactly. On a synthetic 9-camera rig with known geometry, points projected from `transforms_train.json` (read the way 4DGaussians reads it) land within 0.7 px median of where they appear in the written images; with the old crop boxes, the median error was 27 px. `transform_matrix` keeps the same convention and units as before. Old calibration files without these entries still work with the old crop boxes.
+
+### Fallback: the old manual scripts
+
+`create_calibration_images.py` and `gen_calib_data_images.py` are unchanged. They only handle 8 cameras (the flip arrays have 8 entries), fail when the green square is in the recording, and assume square pixels. Use them only to reproduce an old calibration.
 
 ## 1.4 Recording Sample Videos
 

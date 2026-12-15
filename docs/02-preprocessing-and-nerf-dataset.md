@@ -143,6 +143,8 @@ Output will be saved to `NeRF Data/vessel-<timestamp>/` and will contain:
 
 Verify that both the `train/` folder and `transforms_train.json` are present and that the image count matches the expected number of frames × number of cameras before proceeding to 4DGS training.
 
+> 📝 With a calibration from `calibrate_cameras.py` (Section 1.3), each frame is resampled into a square-pixel camera that matches its `transform_matrix`, and `camera_angle_x` is taken from `camera_parameters.json`, so the script prints `Using camera_angle_x = ...` if the two differ. Images are always `nerf_image_size` square (1200 px). Areas outside a camera's real view come out black and become transparent, like masked background. A `test/` folder copied from an older experiment (Part 3.1) was made with that experiment's calibration, so its evaluation numbers do not describe the new rig; training is unaffected.
+
 ---
 
 **Previous:** [Part 1 — OBS Camera Setup and Recording](01-camera-setup-and-recording.md)
